@@ -564,27 +564,52 @@ async def ldap_auth(request: Request, response: Response, form_data: LdapForm):
         raise HTTPException(400, detail="LDAP authentication failed.")
     
     
+class KeycloakCallbackForm(BaseModel):
+    access_token: str
+
+
 @router.post("/keycloak/callback")
-async def keycloak_callback(request: Request, response: Response, user_info: dict):
+async def keycloak_callback(
+    request: Request, response: Response, form_data: KeycloakCallbackForm
+):
+    # Never trust user info sent by the browser: ask Keycloak who owns this
+    # access token. Keycloak rejects forged, expired and revoked tokens.
+    userinfo_url = (
+        f"{KEYCLOAK_BASE_URL}/realms/{KEYCLOAK_REALM}/protocol/openid-connect/userinfo"
+    )
+    try:
+        r = requests.get(
+            userinfo_url,
+            headers={"Authorization": f"Bearer {form_data.access_token}"},
+            timeout=10,
+        )
+    except Exception as e:
+        log.error(f"Keycloak userinfo request failed: {e}")
+        raise HTTPException(502, detail="Could not reach the sign-in server.")
+    if r.status_code != 200:
+        raise HTTPException(401, detail=ERROR_MESSAGES.INVALID_CRED)
+    user_info = r.json()
+
     sub = user_info.get("sub")
-    email = user_info.get("email")
-    name = user_info.get("name") or user_info.get("preferred_username")
+    email = (user_info.get("email") or "").lower()
+    name = user_info.get("name") or user_info.get("preferred_username") or email
 
-    if not email and not sub:
-        return JSONResponse(status_code=400, content={"detail": "Invalid user info"})
+    if not sub or not email:
+        raise HTTPException(400, detail="Invalid user info")
 
-   # Check if user exists by oauth_sub
     user = Users.get_user_by_oauth_sub(f"keycloak@{sub}")
     if not user:
-        # Check by email for merging
         user = Users.get_user_by_email(email)
         if user:
-            # Link existing user to Keycloak
+            # Link an existing account only when Keycloak has verified the
+            # email; otherwise anyone could register that email in Keycloak
+            # and take the account over.
+            if not user_info.get("email_verified"):
+                raise HTTPException(403, detail=ERROR_MESSAGES.ACCESS_PROHIBITED)
             Users.update_user_oauth_sub_by_id(user.id, f"keycloak@{sub}")
         else:
-            # Create new user if signup enabled
-            # if not request.app.state.config.get('ENABLE_OAUTH_SIGNUP', True):
-            #     return JSONResponse(status_code=403, content={"detail": "Signup not enabled"})
+            if not request.app.state.config.ENABLE_SIGNUP:
+                raise HTTPException(403, detail=ERROR_MESSAGES.ACCESS_PROHIBITED)
 
             user = Auths.insert_new_auth(
                 email=email,

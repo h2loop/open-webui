@@ -141,12 +141,11 @@ export const keycloakAuth = (() => {
 
 		storeCredentials(credentials);
 
-		const userInfo = await keycloakService.getUserInfo(tokenData.accessToken);
-
+		// The server checks this token with Keycloak itself.
 		const response = await fetch(`${WEBUI_API_BASE_URL}/auths/keycloak/callback`, {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify(userInfo)
+			body: JSON.stringify({ access_token: tokenData.accessToken })
 		});
 
 		if (!response.ok) {
