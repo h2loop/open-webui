@@ -34,6 +34,10 @@ WORKDIR /app
 # to store git revision in build
 RUN apk add --no-cache git
 
+# onnxruntime-node's install script downloads CUDA EP binaries from GitHub on linux/x64;
+# that release asset now 404s and the frontend build never needs CUDA, so skip it.
+ENV ONNXRUNTIME_NODE_INSTALL_CUDA=skip
+
 COPY package.json package-lock.json ./
 RUN npm ci --force
 
